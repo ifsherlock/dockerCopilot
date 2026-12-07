@@ -84,47 +84,68 @@ func (r *Runtime) fetchTaskProgress(ctx context.Context, instance instanceConfig
 	}, nil
 }
 
+func renderProgressBarCell(percentage int) richCell {
+	pct := percentage
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	const slots = 8
+	filled := (pct*slots + 50) / 100
+	if filled > slots {
+		filled = slots
+	}
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", slots-filled)
+	formatted := fmt.Sprintf("<code>%s</code> <b>%d%%</b>", bar, pct)
+	return richCell{html: formatted, fallback: formatted}
+}
+
 func renderTaskProgressPanel(title string, instanceName string, snapshot progressSnapshot) telegramPanel {
-	status := "⏳ 进行中"
-	if snapshot.IsDone {
-		status = "✅ 已完成"
+	icon, stateLabel := "⏳", "进行中"
+	switch {
+	case snapshot.IsDone && isProgressFailed(snapshot):
+		icon, stateLabel = "❌", "执行失败"
+	case snapshot.IsDone:
+		icon, stateLabel = "✅", "已完成"
 		if snapshot.Percentage < 100 {
 			snapshot.Percentage = 100
 		}
 	}
-	heading := fmt.Sprintf("%s <b>%s</b>", status, escapeHTML(title))
 	message := firstNonEmpty(snapshot.Message, "执行中")
-	fields := [][]string{
-		{"实例", instanceName}, {"TaskID", snapshot.TaskID}, {"进度", fmt.Sprintf("%d%%", snapshot.Percentage)}, {"状态", message},
+	fields := []richField{
+		{label: "🖥 目标实例", value: richBoldCell(instanceName)},
+		{label: "🆔 TaskID", value: richCodeCell(snapshot.TaskID)},
+		{label: "📊 执行进度", value: renderProgressBarCell(snapshot.Percentage)},
+		{label: "📌 当前状态", value: richIconLabelCell(icon, message)},
 	}
-	text := fmt.Sprintf("%s\n实例: <b>%s</b>\nTaskID: <code>%s</code>\n进度: <b>%s</b>\n状态: %s",
-		heading, escapeHTML(instanceName), escapeHTML(snapshot.TaskID), fields[2][1], escapeHTML(message))
 	if snapshot.Name != "" {
-		fields = append(fields, []string{"目标", snapshot.Name})
-		text += fmt.Sprintf("\n目标: <code>%s</code>", escapeHTML(snapshot.Name))
+		fields = append(fields, richField{label: "📦 目标对象", value: richCodeCell(snapshot.Name)})
 	}
-	richHTML := richPanelFields(heading, fields)
+	panel := renderKeyValuePanel(fmt.Sprintf("%s %s · %s", icon, title, stateLabel), fields, "")
 	detail := strings.TrimSpace(snapshot.DetailMsg)
 	if detail == "" && len(snapshot.Logs) > 0 {
 		detail = strings.Join(snapshot.Logs, "\n")
 	}
 	if detail != "" {
-		detail = escapeHTML(shorten(detail, 1200))
-		text += "\n\n详情:\n<code>" + detail + "</code>"
-		richHTML += "<p>详情</p><pre>" + detail + "</pre>"
+		escapedDetail := escapeHTML(shorten(detail, 1200))
+		panel.richHTML += "<hr><p><b>📝 执行详情</b></p><pre>" + escapedDetail + "</pre>"
+		panel.fallbackHTML += "\n\n📝 <b>执行详情</b>\n<code>" + escapedDetail + "</code>"
 	}
-	return telegramPanel{richHTML: richHTML, fallbackHTML: text}
+	return panel
 }
 
 func renderTaskProgressNotice(icon, title, instanceName, taskID, status, detail string) telegramPanel {
-	heading := fmt.Sprintf("%s <b>%s</b>", icon, escapeHTML(title))
-	fields := [][]string{{"实例", instanceName}, {"TaskID", taskID}, {"状态", status}}
-	text := fmt.Sprintf("%s\n实例: <b>%s</b>\nTaskID: <code>%s</code>\n\n%s", heading, escapeHTML(instanceName), escapeHTML(taskID), status)
-	if detail != "" {
-		fields = append(fields, []string{"详情", detail})
-		text += ": <code>" + escapeHTML(detail) + "</code>"
+	fields := []richField{
+		{label: "🖥 目标实例", value: richBoldCell(instanceName)},
+		{label: "🆔 TaskID", value: richCodeCell(taskID)},
+		{label: "📌 当前状态", value: richIconLabelCell(icon, status)},
 	}
-	return telegramPanel{richHTML: richPanelFields(heading, fields), fallbackHTML: text}
+	if detail != "" {
+		fields = append(fields, richField{label: "📝 详细信息", value: richCodeCell(detail)})
+	}
+	return renderKeyValuePanel(fmt.Sprintf("%s %s", icon, title), fields, "")
 }
 
 func (r *Runtime) editProgressPanel(ctx context.Context, chatID int64, messageID int, panel telegramPanel) bool {
@@ -187,51 +208,78 @@ func (r *Runtime) watchBatchProgress(ctx context.Context, chatID int64, messageI
 		}
 	}
 	panel := renderBatchProgressPanel(title, instance.Name, tasks, snapshots, failedSubmit, false)
-	const notice = "⏱ 进度轮询超时，未完成的任务请稍后手动检查。"
-	panel.richHTML += richPanelParagraphs(notice)
-	panel.fallbackHTML += "\n\n" + notice
+	const notice = "进度轮询超时，未完成的任务请稍后手动检查。"
+	panel.richHTML += "<blockquote><p>⏱ <b>提示：</b>" + notice + "</p></blockquote>"
+	panel.fallbackHTML += "\n\n⏱ <b>提示：</b>" + notice
 	r.editProgressPanel(ctx, chatID, messageID, panel)
 }
 
 func renderBatchProgressPanel(title string, instanceName string, tasks []batchTask, snapshots map[string]progressSnapshot, failedSubmit []string, allDone bool) telegramPanel {
-	done := 0
+	done, okCount, failCount := 0, 0, len(failedSubmit)
 	for _, task := range tasks {
 		if snap, ok := snapshots[task.TaskID]; ok && snap.IsDone {
 			done++
+			if isProgressFailed(snap) {
+				failCount++
+			} else {
+				okCount++
+			}
 		}
 	}
 	head := "⏳"
 	if allDone {
-		head = "✅"
+		switch {
+		case failCount == 0:
+			head = "✅"
+		case okCount > 0:
+			head = "⚠️"
+		default:
+			head = "❌"
+		}
 	}
-	var b strings.Builder
-	heading := fmt.Sprintf("%s <b>%s</b>（%d/%d 完成）\n实例: <b>%s</b>\n", head, escapeHTML(title), done, len(tasks), escapeHTML(instanceName))
-	b.WriteString(heading)
-	rows := make([][]string, 0, len(tasks)+len(failedSubmit))
+	progressSummary := fmt.Sprintf("<b>%d / %d</b> 已完成", done, len(tasks))
+	if failCount > 0 {
+		progressSummary += fmt.Sprintf(" · ❌ 失败 <b>%d</b>", failCount)
+	}
+	summary := []richField{
+		{label: "🖥 目标实例", value: richBoldCell(instanceName)},
+		{label: "📊 执行进度", value: richCell{html: progressSummary, fallback: progressSummary}},
+	}
+	var fallback strings.Builder
+	fmt.Fprintf(&fallback, "<b>%s %s</b>\n\n🖥 目标实例：<b>%s</b>\n📊 执行进度：%s\n", head, escapeHTML(title), escapeHTML(instanceName), progressSummary)
+	rows := make([][]richCell, 0, len(tasks)+len(failedSubmit))
 	for _, task := range tasks {
 		snap, ok := snapshots[task.TaskID]
-		var icon, status string
+		var statusCell richCell
 		switch {
 		case !ok:
-			icon, status = "⏳", "等待进度…"
+			statusCell = richIconLabelCell("⏳", "等待进度…")
 		case snap.IsDone && isProgressFailed(snap):
-			icon, status = "❌", shorten(firstNonEmpty(snap.Message, "失败"), 60)
+			statusCell = richIconBoldCell("❌", shorten(firstNonEmpty(snap.Message, "失败"), 60))
 		case snap.IsDone:
-			icon, status = "✅", shorten(firstNonEmpty(snap.Message, "完成"), 60)
+			statusCell = richIconBoldCell("✅", shorten(firstNonEmpty(snap.Message, "完成"), 60))
 		default:
-			icon = "⏳"
-			status = fmt.Sprintf("%d%% %s", snap.Percentage, shorten(firstNonEmpty(snap.Message, "执行中"), 48))
+			formatted := fmt.Sprintf("⏳ <code>%d%%</code> %s", snap.Percentage, escapeHTML(shorten(firstNonEmpty(snap.Message, "执行中"), 48)))
+			statusCell = richCell{html: formatted, fallback: formatted}
 		}
-		fmt.Fprintf(&b, "\n%s <b>%s</b> %s", icon, escapeHTML(task.Name), escapeHTML(status))
-		rows = append(rows, []string{task.Name, icon + " " + status})
+		fmt.Fprintf(&fallback, "\n• <b>%s</b> · %s", escapeHTML(task.Name), statusCell.fallback)
+		rows = append(rows, []richCell{richBoldCell(task.Name), statusCell})
 	}
 	for _, name := range failedSubmit {
-		fmt.Fprintf(&b, "\n❌ <b>%s</b> 提交失败", escapeHTML(name))
-		rows = append(rows, []string{name, "❌ 提交失败"})
+		failCell := richIconBoldCell("❌", "提交失败")
+		fmt.Fprintf(&fallback, "\n• <b>%s</b> · %s", escapeHTML(name), failCell.fallback)
+		rows = append(rows, []richCell{richBoldCell(name), failCell})
+	}
+	var rich strings.Builder
+	rich.WriteString(richPanelHeading(fmt.Sprintf("%s %s", head, title)))
+	rich.WriteString(richKeyValueTable(summary))
+	if len(rows) > 0 {
+		rich.WriteString("<hr><p><b>📋 任务明细</b></p>")
+		rich.WriteString(richTable([]string{"📦 容器", "📌 状态"}, rows))
 	}
 	return telegramPanel{
-		richHTML:     richPanelParagraphs(heading) + notificationTable([]string{"容器", "状态"}, rows),
-		fallbackHTML: b.String(),
+		richHTML:     rich.String(),
+		fallbackHTML: fallback.String(),
 	}
 }
 

@@ -25,8 +25,11 @@ func notificationPreviews(at time.Time) []notificationContent {
 	updates := botnotify.UpdatesEvent{Instance: instance, At: at}
 	for i := 1; i <= 10; i++ {
 		state := "running"
-		if i == 2 {
+		switch i {
+		case 2:
 			state = "exited"
+		case 3:
+			state = "paused"
 		}
 		updates.Items = append(updates.Items, botnotify.UpdatableItem{
 			Name: fmt.Sprintf("demo-web-%02d", i), Image: "nginx:alpine", State: state,
@@ -51,15 +54,15 @@ func notificationPreviews(at time.Time) []notificationContent {
 		Items: []botnotify.AutomationItem{{Image: "onlylty/dockercopilot:latest"}},
 	}
 	previews := []notificationContent{
-		renderStartupNotification([]instanceConfig{{Name: instance}, {Name: "demo-backup"}}, "none", at),
+		renderStartupNotification([]instanceConfig{{Name: instance, Local: true}, {Name: "demo-backup"}}, "none", at),
 		renderUpdatesNotification(updates, instance),
 		renderAutomationNotification(cleanup),
 		renderAutomationNotification(update),
 		renderAutomationNotification(self),
 	}
 	for i := range previews {
-		previews[i].rich = "<p><i>试发示例</i></p>" + previews[i].rich
-		previews[i].fallback = "<i>试发示例</i>\n" + previews[i].fallback
+		previews[i].rich = "<p>🧪 <i>试发示例 · 仅预览通知排版</i></p><hr>" + previews[i].rich
+		previews[i].fallback = "🧪 <i>试发示例 · 仅预览通知排版</i>\n\n" + previews[i].fallback
 	}
 	return previews
 }

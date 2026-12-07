@@ -1,7 +1,9 @@
 package telegram
 
 import (
+	"encoding/xml"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -25,29 +27,54 @@ func TestNotificationPreviewsMatchProductionLayouts(t *testing.T) {
 					t.Errorf("field %q missing from preview", want)
 				}
 			}
-			if !strings.Contains(content.rich, "<table bordered striped compact>") || strings.Contains(content.fallback, "<table") {
-				t.Error("preview must provide both native table and regular HTML versions")
+			if !strings.Contains(content.rich, "<table bordered striped>") || strings.Contains(content.rich, "compact>") || strings.Contains(content.fallback, "<table") {
+				t.Errorf("preview must use spacious native table and regular HTML fallback: %s", content.rich)
+			}
+			if !strings.Contains(content.rich, "<h3>") || !strings.Contains(content.rich, "<footer>") {
+				t.Errorf("preview missing heading or footer: %s", content.rich)
 			}
 		})
+	}
+	if !strings.Contains(previews[0].rich, "🏠 本地实例") || !strings.Contains(previews[0].rich, "🌐 远端实例") {
+		t.Errorf("startup preview should distinguish local and remote instances: %s", previews[0].rich)
+	}
+	for _, emoji := range []string{"🟢", "⚪", "⏸️", "📂"} {
+		if !strings.Contains(previews[1].rich, emoji) {
+			t.Errorf("updates preview missing status emoji %q: %s", emoji, previews[1].rich)
+		}
 	}
 }
 
 func TestUpdatesNotificationFoldsOverflowAndEscapesValues(t *testing.T) {
 	items := make([]botnotify.UpdatableItem, 81)
 	for i := range items {
-		items[i] = botnotify.UpdatableItem{Name: fmt.Sprintf("<web&%02d>", i), Image: "nginx:latest", State: "running"}
+		state := "running"
+		if i == 1 {
+			state = "exited"
+		}
+		items[i] = botnotify.UpdatableItem{Name: fmt.Sprintf("<web&%02d>", i), Image: "nginx:latest", State: state}
 	}
 	content := renderUpdatesNotification(botnotify.UpdatesEvent{Items: items}, "<local>")
-	for _, want := range []string{"&lt;local&gt;", "&lt;web&amp;00&gt; · 运行中", "<details><summary>展开其余 72 条明细</summary>", "另有 1 条未显示"} {
+	for _, want := range []string{
+		"<h3>🆕 检测到可更新容器</h3>",
+		"<b>&lt;local&gt;</b>",
+		"🟢 运行中 <b>80</b> · ⚪ 已停止 <b>1</b>",
+		"<hr><p><b>📋 待更新容器明细</b></p>",
+		"🟢 <b>&lt;web&amp;00&gt;</b>",
+		"⚪ <b>&lt;web&amp;01&gt;</b> · <i>已停止</i>",
+		"<code>nginx:latest</code>",
+		"<details><summary>📂 展开其余 72 个容器</summary>",
+		"另有 1 个容器未显示",
+	} {
 		if !strings.Contains(content.rich, want) {
-			t.Errorf("rich layout is missing %q", want)
+			t.Errorf("rich layout is missing %q\ngot: %s", want, content.rich)
 		}
 	}
 	if strings.Contains(content.rich, "<web") || strings.Contains(content.fallback, "<web") {
 		t.Error("container name must be escaped in both layouts")
 	}
-	if strings.Contains(content.fallback, "web&amp;08") || !strings.Contains(content.fallback, "另有 73 条") {
-		t.Error("fallback should show only the first eight containers and the remaining count")
+	if strings.Contains(content.fallback, "web&amp;08") || !strings.Contains(content.fallback, "另有 73 个容器") {
+		t.Errorf("fallback should show only the first eight containers and the remaining count: %s", content.fallback)
 	}
 }
 
@@ -59,16 +86,80 @@ func TestAutomationNotificationCleanupSizeAndSelfUpdateError(t *testing.T) {
 			{Name: "retained", Size: 40 << 20, Err: "<image is in use>"},
 		},
 	})
-	if !strings.Contains(cleanup.rich, "已删除镜像大小合计</td><td>"+inventory.SizeFormat(5<<20)) || !strings.Contains(cleanup.rich, "&lt;image is in use&gt;") {
-		t.Fatalf("cleanup notification has incorrect total or error: %s", cleanup.rich)
+	for _, want := range []string{
+		"⚠️ <b>部分失败</b>",
+		"<td>💾 释放空间</td><td><b>" + inventory.SizeFormat(5<<20) + "</b></td>",
+		"✅ <b>deleted</b>",
+		"❌ <b>retained</b>",
+		"⚠️ &lt;image is in use&gt;",
+		"<hr><p><b>📋 清理明细</b></p>",
+	} {
+		if !strings.Contains(cleanup.rich, want) {
+			t.Fatalf("cleanup notification missing %q: %s", want, cleanup.rich)
+		}
 	}
 	self := renderAutomationNotification(botnotify.AutomationEvent{
 		Kind: botnotify.KindSelfUpdate, Failed: 1, Err: "旧版失败摘要",
 		Items: []botnotify.AutomationItem{{Image: "app:latest", Err: "镜像拉取失败"}},
 	})
-	for _, want := range []string{"更新失败", "app:latest", "镜像拉取失败"} {
+	for _, want := range []string{"❌ <b>更新失败</b>", "<code>app:latest</code>", "镜像拉取失败"} {
 		if !strings.Contains(self.rich, want) || !strings.Contains(self.fallback, want) {
-			t.Errorf("self-update failure is missing %q", want)
+			t.Errorf("self-update failure is missing %q\nrich: %s\nfallback: %s", want, self.rich, self.fallback)
 		}
 	}
+}
+
+func assertValidTelegramRichHTML(t *testing.T, name, markup string) {
+	t.Helper()
+	allowed := map[string]bool{
+		"h3": true, "p": true, "hr": true, "b": true, "i": true, "code": true, "pre": true,
+		"blockquote": true, "table": true, "tr": true, "th": true, "td": true,
+		"details": true, "summary": true, "footer": true,
+	}
+	normalized := strings.NewReplacer(
+		"<table bordered striped>", `<table bordered="1" striped="1">`,
+		"<hr>", "<hr/>",
+	).Replace(markup)
+	dec := xml.NewDecoder(strings.NewReader("<root>" + normalized + "</root>"))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Fatalf("%s produced invalid rich HTML: %v\nmarkup: %s", name, err, markup)
+		}
+		if start, ok := tok.(xml.StartElement); ok && start.Name.Local != "root" {
+			if !allowed[start.Name.Local] {
+				t.Fatalf("%s used unsupported rich HTML tag <%s>\nmarkup: %s", name, start.Name.Local, markup)
+			}
+		}
+	}
+}
+
+func TestAllRenderedRichHTMLIsWellFormed(t *testing.T) {
+	at := time.Date(2026, 12, 7, 10, 30, 0, 0, time.UTC)
+	for i, preview := range notificationPreviews(at) {
+		assertValidTelegramRichHTML(t, fmt.Sprintf("preview[%d]", i), preview.rich)
+	}
+	assertValidTelegramRichHTML(t, "automation-error", renderAutomationNotification(botnotify.AutomationEvent{
+		Kind: botnotify.KindUpdateContainers, Err: "docker <daemon> timeout & retry", At: at,
+	}).rich)
+	assertValidTelegramRichHTML(t, "status-panel", renderStatusPanel("NAS<&>", 5, 3, 2, 7, 1).richHTML)
+	assertValidTelegramRichHTML(t, "container-detail", renderContainerDetailPanel(containerView{
+		Name: "<web>", Status: "running", UsingImage: "nginx:alpine", ID: "abc123", HaveUpdate: true,
+	}, "NAS").richHTML)
+	assertValidTelegramRichHTML(t, "version-panel", renderVersionPanel("NAS", "2.1.41", "2026-12-07", "2.1.42", "有新版本").richHTML)
+	assertValidTelegramRichHTML(t, "task-progress", renderTaskProgressPanel("更新", "NAS", progressSnapshot{
+		TaskID: "t-1", Percentage: 50, Message: "拉取中", Name: "web", Logs: []string{"line <1>"},
+	}).richHTML)
+	assertValidTelegramRichHTML(t, "task-notice", renderTaskProgressNotice("⏳", "更新", "NAS", "t-1", "等待中", "detail").richHTML)
+	assertValidTelegramRichHTML(t, "batch-progress", renderBatchProgressPanel("批量更新", "NAS",
+		[]batchTask{{Name: "web", TaskID: "t-1"}, {Name: "db", TaskID: "t-2"}},
+		map[string]progressSnapshot{"t-1": {Percentage: 100, Message: "完成", IsDone: true}},
+		[]string{"cache"}, false,
+	).richHTML)
+	session := updateSession{ID: "sess", InstanceName: "NAS", Items: []containerView{{ID: "abcdef1234567890", Name: "web", UsingImage: "nginx:alpine", Status: "running"}}}
+	updatesPanel, _ := renderUpdatesSession(session, 0)
+	assertValidTelegramRichHTML(t, "updates-session", updatesPanel.withPrefix("⏳ 缓存结果").richHTML)
 }

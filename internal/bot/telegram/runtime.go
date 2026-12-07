@@ -1408,18 +1408,15 @@ func renderUpdatesSession(session updateSession, page int) (telegramPanel, *tele
 	const pageSize = 8
 	items := session.Items
 	page, totalPages, start, end := paginate(len(items), page, pageSize)
-	heading := fmt.Sprintf("🆙 <b>可更新容器列表</b>\n\n🖥 实例: <b>%s</b>\n\n找到 <b>%d</b> 个可更新的容器\n第 %d/%d 页\n\n", escapeHTML(session.InstanceName), len(items), page+1, totalPages)
+	heading := fmt.Sprintf("🆙 <b>可更新容器列表</b>\n\n🖥 实例: <b>%s</b>\n📦 找到 <b>%d</b> 个可更新容器 · 第 %d/%d 页\n\n", escapeHTML(session.InstanceName), len(items), page+1, totalPages)
 	var b strings.Builder
 	b.WriteString(heading)
 	rows := make([][]telego.InlineKeyboardButton, 0)
 	pageItems := items[start:end]
-	tableRows := make([][]string, 0, len(pageItems))
+	tableRows := make([][]richCell, 0, len(pageItems))
 	for i, item := range pageItems {
 		absoluteIdx := start + i
-		statusIcon := "⚪"
-		if strings.Contains(strings.ToLower(item.Status), "running") {
-			statusIcon = "🟢"
-		}
+		statusIcon := containerStatusIcon(item.Status)
 		imageLine := shorten(oneLineImageRef(item.UsingImage), 42)
 		shortID := item.ID
 		if strings.HasPrefix(shortID, "sha256:") && len(shortID) > 19 {
@@ -1428,9 +1425,13 @@ func renderUpdatesSession(session updateSession, page int) (telegramPanel, *tele
 			shortID = shortID[:12]
 		}
 		b.WriteString(fmt.Sprintf("%d. %s <b>%s</b>\n", absoluteIdx+1, statusIcon, escapeHTML(item.Name)))
-		b.WriteString(fmt.Sprintf("   📦 %s\n", escapeHTML(imageLine)))
-		b.WriteString(fmt.Sprintf("   🆔 %s\n\n", escapeHTML(shortID)))
-		tableRows = append(tableRows, []string{fmt.Sprintf("%d. %s %s", absoluteIdx+1, statusIcon, item.Name), imageLine, shortID})
+		b.WriteString(fmt.Sprintf("   📦 <code>%s</code>\n", escapeHTML(imageLine)))
+		b.WriteString(fmt.Sprintf("   🆔 <code>%s</code>\n\n", escapeHTML(shortID)))
+		nameHTML := fmt.Sprintf("%d. %s <b>%s</b>", absoluteIdx+1, statusIcon, escapeHTML(item.Name))
+		tableRows = append(tableRows, []richCell{
+			{html: nameHTML, fallback: nameHTML},
+			richCodeCell(shorten(oneLineImageRef(item.UsingImage), 60)),
+		})
 	}
 	for i := 0; i < len(pageItems); i += 2 {
 		row := make([]telego.InlineKeyboardButton, 0, 2)
@@ -1460,8 +1461,19 @@ func renderUpdatesSession(session updateSession, page int) (telegramPanel, *tele
 		tu.InlineKeyboardButton("🔄 刷新").WithCallbackData("updates_refresh:"),
 		tu.InlineKeyboardButton("❌ 取消").WithCallbackData("cancel:"),
 	))
+	pageSummary := fmt.Sprintf("🔔 <b>%d 个</b> · 第 %d/%d 页", len(items), page+1, totalPages)
+	summary := []richField{
+		{label: "🖥 目标实例", value: richBoldCell(session.InstanceName)},
+		{label: "📦 待更新数", value: richCell{html: pageSummary, fallback: pageSummary}},
+	}
+	var rich strings.Builder
+	rich.WriteString(richPanelHeading("🆙 可更新容器列表"))
+	rich.WriteString(richKeyValueTable(summary))
+	rich.WriteString("<hr><p><b>📋 本页容器明细</b></p>")
+	rich.WriteString(richTable([]string{"📦 容器", "🏷 当前镜像"}, tableRows))
+	rich.WriteString("<footer>👇 点击下方按钮选择单个容器更新或一键全部更新</footer>")
 	panel := telegramPanel{
-		richHTML:     richPanelParagraphs(heading) + notificationTable([]string{"容器", "镜像", "ID"}, tableRows),
+		richHTML:     rich.String(),
 		fallbackHTML: b.String(),
 	}
 	return panel, tu.InlineKeyboard(rows...)

@@ -30,10 +30,13 @@ func TestRichUpdatesSessionPageKeepsCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	panel, second := renderUpdatesSession(session, next.Index)
-	for _, fragment := range []string{"<table bordered striped compact>", "NAS&lt;&amp;", "last&lt;&amp;", "last:latest", "第 2/2 页"} {
+	for _, fragment := range []string{"<table bordered striped>", "<h3>🆙 可更新容器列表</h3>", "<hr><p><b>📋 本页容器明细</b></p>", "NAS&lt;&amp;", "last&lt;&amp;", "<code>last:latest</code>", "第 2/2 页"} {
 		if !strings.Contains(panel.richHTML, fragment) {
 			t.Errorf("rich page missing %q: %s", fragment, panel.richHTML)
 		}
+	}
+	if strings.Contains(panel.richHTML, "compact>") {
+		t.Errorf("rich page should avoid cramped compact table: %s", panel.richHTML)
 	}
 	if strings.Contains(panel.richHTML, "first:latest") || strings.Contains(panel.fallbackHTML, "<table") {
 		t.Fatalf("incorrect rendered page: %+v", panel)
@@ -156,12 +159,39 @@ func TestTelegramProgressEditNeverSendsReplacement(t *testing.T) {
 		{method: "editMessageText", messageID: 27, rich: true, status: 200, response: edited},
 	})
 	panel := renderTaskProgressPanel("更新", "NAS", progressSnapshot{TaskID: "task-1", Percentage: 67, Logs: []string{"<tag>"}})
-	if !strings.Contains(panel.richHTML, "67%") || !strings.Contains(panel.richHTML, "<pre>&lt;tag&gt;</pre>") {
-		t.Fatalf("progress table missing percentage or escaped logs: %s", panel.richHTML)
+	for _, want := range []string{"67%", "<pre>&lt;tag&gt;</pre>", "<table bordered striped>", "<hr><p><b>📝 执行详情</b></p>"} {
+		if !strings.Contains(panel.richHTML, want) {
+			t.Fatalf("progress table missing %q: %s", want, panel.richHTML)
+		}
 	}
 	for _, want := range []bool{false, false, true} {
 		if got := r.editProgressPanel(context.Background(), 12, 27, panel); got != want {
 			t.Fatalf("edit success = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestRichPanelsStatusContainerVersionAndFailedProgress(t *testing.T) {
+	status := renderStatusPanel("NAS", 5, 3, 2, 7, 1)
+	for _, want := range []string{"<h3>📊 系统状态 · NAS</h3>", "<table bordered striped>", "📦 容器总数", "🔔 <b>2 个</b>", "🟡 <b>1 个</b>"} {
+		if !strings.Contains(status.richHTML, want) {
+			t.Errorf("status panel missing %q: %s", want, status.richHTML)
+		}
+	}
+	detail := renderContainerDetailPanel(containerView{Name: "web", Status: "running", UsingImage: "nginx:alpine", ID: "abc123", HaveUpdate: true}, "NAS")
+	for _, want := range []string{"🟢 <b>running</b>", "<code>nginx:alpine</code>", "🔔 <b>发现新版本，可更新</b>", "<footer>👇 请点击下方按钮执行操作</footer>"} {
+		if !strings.Contains(detail.richHTML, want) {
+			t.Errorf("container detail panel missing %q: %s", want, detail.richHTML)
+		}
+	}
+	version := renderVersionPanel("NAS", "2.1.41", "2026-12-07", "2.1.42", "有新版本可更新")
+	for _, want := range []string{"<code>2.1.41</code>", "🆕 <b>有新版本可更新</b>"} {
+		if !strings.Contains(version.richHTML, want) {
+			t.Errorf("version panel missing %q: %s", want, version.richHTML)
+		}
+	}
+	failed := renderTaskProgressPanel("更新容器", "NAS", progressSnapshot{TaskID: "t-2", Percentage: 40, Message: "拉取失败", IsDone: true})
+	if !strings.Contains(failed.richHTML, "❌ 更新容器 · 执行失败") {
+		t.Errorf("failed progress panel should mark failure: %s", failed.richHTML)
 	}
 }

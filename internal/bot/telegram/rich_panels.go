@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/mymmrac/telego"
@@ -95,13 +94,34 @@ func richPanelParagraphs(text string) string {
 	return b.String()
 }
 
-func richPanelFields(heading string, fields [][]string) string {
-	return richPanelParagraphs(heading) + notificationTable([]string{"项目", "详情"}, fields)
+func richPanelHeading(title string) string {
+	return "<h3>" + escapeHTML(title) + "</h3>"
+}
+
+func renderKeyValuePanel(title string, fields []richField, footer string) telegramPanel {
+	var rich, fallback strings.Builder
+	rich.WriteString(richPanelHeading(title))
+	rich.WriteString(richKeyValueTable(fields))
+	if footer != "" {
+		rich.WriteString("<footer>" + escapeHTML(footer) + "</footer>")
+	}
+
+	fallback.WriteString("<b>" + escapeHTML(title) + "</b>\n")
+	for _, field := range fields {
+		fallback.WriteString("\n" + escapeHTML(field.label) + "：" + field.value.fallback)
+	}
+	if footer != "" {
+		fallback.WriteString("\n\n<i>" + escapeHTML(footer) + "</i>")
+	}
+	return telegramPanel{richHTML: rich.String(), fallbackHTML: fallback.String()}
 }
 
 func (p telegramPanel) withPrefix(prefix string) telegramPanel {
+	if strings.TrimSpace(prefix) == "" {
+		return p
+	}
 	return telegramPanel{
-		richHTML:     richPanelParagraphs(prefix) + p.richHTML,
+		richHTML:     "<blockquote>" + richPanelParagraphs(prefix) + "</blockquote>" + p.richHTML,
 		fallbackHTML: prefix + p.fallbackHTML,
 	}
 }
@@ -163,59 +183,81 @@ func (r *Runtime) showTelegramPanel(ctx context.Context, chatID int64, messageID
 	return sent.MessageID
 }
 
+func containerStatusIcon(status string) string {
+	lower := strings.ToLower(strings.TrimSpace(status))
+	switch {
+	case strings.Contains(lower, "running") || strings.HasPrefix(lower, "up"):
+		return "🟢"
+	case strings.Contains(lower, "paused"):
+		return "⏸️"
+	case strings.Contains(lower, "restarting"):
+		return "🔄"
+	case strings.Contains(lower, "exited") || strings.Contains(lower, "stopped") || strings.Contains(lower, "dead"):
+		return "⚪"
+	case strings.Contains(lower, "created"):
+		return "🟡"
+	default:
+		return "⚪"
+	}
+}
+
+func versionStatusIcon(status string) string {
+	lower := strings.ToLower(strings.TrimSpace(status))
+	switch {
+	case strings.Contains(status, "新版本") || strings.Contains(status, "可更新") || strings.Contains(status, "有更新"):
+		return "🆕"
+	case strings.Contains(status, "最新"):
+		return "✅"
+	case strings.Contains(status, "失败") || strings.Contains(status, "异常") || strings.Contains(status, "未知") || strings.Contains(lower, "error"):
+		return "⚠️"
+	default:
+		return "ℹ️"
+	}
+}
+
 func renderContainerDetailPanel(selected containerView, instanceName string) telegramPanel {
-	fields := [][]string{
-		{"容器", selected.Name},
-		{"状态", selected.Status},
-		{"镜像", shorten(selected.UsingImage, 90)},
-		{"ID", shorten(selected.ID, 24)},
+	fields := []richField{
+		{label: "🏷 容器名称", value: richBoldCell(selected.Name)},
+		{label: "📌 运行状态", value: richIconBoldCell(containerStatusIcon(selected.Status), selected.Status)},
+		{label: "📦 当前镜像", value: richCodeCell(shorten(selected.UsingImage, 90))},
+		{label: "🆔 容器 ID", value: richCodeCell(shorten(selected.ID, 24))},
 	}
-	if selected.UpdateBlocked {
-		fields = append(fields, []string{"更新状态", "黑名单中，已禁止更新"})
-	} else if selected.HaveUpdate {
-		fields = append(fields, []string{"更新状态", "可更新"})
+	switch {
+	case selected.UpdateBlocked:
+		fields = append(fields, richField{label: "🚫 更新状态", value: richBoldCell("黑名单中，已禁止更新")})
+	case selected.HaveUpdate:
+		fields = append(fields, richField{label: "🆙 更新状态", value: richIconBoldCell("🔔", "发现新版本，可更新")})
+	default:
+		fields = append(fields, richField{label: "✅ 更新状态", value: richPlainCell("已是最新")})
 	}
-	heading := fmt.Sprintf("📦 <b>容器菜单</b> · <b>%s</b>", escapeHTML(instanceName))
-	var fallback strings.Builder
-	fallback.WriteString(heading + "\n\n")
-	for i, field := range fields {
-		value := "<code>" + escapeHTML(field[1]) + "</code>"
-		if i == 0 {
-			value = "<b>" + escapeHTML(field[1]) + "</b>"
-		}
-		fmt.Fprintf(&fallback, "%s: %s\n", field[0], value)
-	}
-	fallback.WriteString("\n请选择操作：")
-	return telegramPanel{richHTML: richPanelFields(heading, fields) + "<p>请选择操作：</p>", fallbackHTML: fallback.String()}
+	return renderKeyValuePanel(fmt.Sprintf("📦 容器菜单 · %s", instanceName), fields, "👇 请点击下方按钮执行操作")
 }
 
 func renderStatusPanel(instanceName string, containers, running, updates, images, unused int) telegramPanel {
-	heading := fmt.Sprintf("📊 <b>系统状态</b> · <b>%s</b>", escapeHTML(instanceName))
-	fields := [][]string{
-		{"容器总数", strconv.Itoa(containers)},
-		{"运行中", strconv.Itoa(running)},
-		{"可更新容器", strconv.Itoa(updates)},
-		{"镜像总数", strconv.Itoa(images)},
-		{"可清理镜像", strconv.Itoa(unused)},
+	updatesValue := richIconBoldCell("✅", "0 个")
+	if updates > 0 {
+		updatesValue = richIconBoldCell("🔔", fmt.Sprintf("%d 个", updates))
 	}
-	var fallback strings.Builder
-	fallback.WriteString(heading + "\n")
-	for _, field := range fields {
-		fmt.Fprintf(&fallback, "\n%s: <b>%s</b>", field[0], field[1])
+	unusedValue := richIconBoldCell("✅", "0 个")
+	if unused > 0 {
+		unusedValue = richIconBoldCell("🟡", fmt.Sprintf("%d 个", unused))
 	}
-	return telegramPanel{
-		richHTML:     richPanelFields(heading, fields),
-		fallbackHTML: fallback.String(),
+	fields := []richField{
+		{label: "📦 容器总数", value: richBoldCell(fmt.Sprintf("%d 个", containers))},
+		{label: "🟢 运行中", value: richBoldCell(fmt.Sprintf("%d 个", running))},
+		{label: "🆙 可更新容器", value: updatesValue},
+		{label: "🖼 镜像总数", value: richBoldCell(fmt.Sprintf("%d 个", images))},
+		{label: "🧹 可清理镜像", value: unusedValue},
 	}
+	return renderKeyValuePanel(fmt.Sprintf("📊 系统状态 · %s", instanceName), fields, "")
 }
 
 func renderVersionPanel(instanceName, localVersion, buildDate, remoteVersion, status string) telegramPanel {
-	heading := fmt.Sprintf("🏷 <b>版本信息</b> · <b>%s</b>", escapeHTML(instanceName))
-	return telegramPanel{
-		richHTML: richPanelFields(heading, [][]string{
-			{"本地版本", localVersion}, {"构建时间", buildDate}, {"远端版本", remoteVersion}, {"状态", status},
-		}),
-		fallbackHTML: fmt.Sprintf("%s\n\n本地版本: <code>%s</code>\n构建时间: <code>%s</code>\n远端版本: <code>%s</code>\n状态: %s",
-			heading, escapeHTML(localVersion), escapeHTML(buildDate), escapeHTML(remoteVersion), escapeHTML(status)),
+	fields := []richField{
+		{label: "📦 本地版本", value: richCodeCell(localVersion)},
+		{label: "🕒 构建时间", value: richCodeCell(buildDate)},
+		{label: "☁️ 远端版本", value: richCodeCell(remoteVersion)},
+		{label: "📌 版本状态", value: richIconBoldCell(versionStatusIcon(status), status)},
 	}
+	return renderKeyValuePanel(fmt.Sprintf("🏷 版本信息 · %s", instanceName), fields, "")
 }
