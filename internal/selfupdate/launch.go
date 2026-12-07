@@ -128,8 +128,8 @@ func bindTarget(b string) string {
 }
 
 // ReportResultOnBoot 在新容器启动后上报接力更新结果：写操作日志并广播 Bot 通知。
-// 结果文件读取后即删除，避免重复上报。detail 回调由调用方接入 botnotify 广播。
-func ReportResultOnBoot(svcCtx *svc.ServiceContext, broadcast func(ok bool, detail string)) {
+// 结果文件读取后即删除，避免重复上报。
+func ReportResultOnBoot(svcCtx *svc.ServiceContext, broadcast func(result Result, detail string)) {
 	b, err := os.ReadFile(resultFile)
 	if err != nil {
 		return
@@ -144,14 +144,14 @@ func ReportResultOnBoot(svcCtx *svc.ServiceContext, broadcast func(ok bool, deta
 		detail := fmt.Sprintf("已更新到镜像 %s", version)
 		svcCtx.AddOperationLog("container", "服务自更新成功", detail)
 		if broadcast != nil {
-			broadcast(true, detail)
+			broadcast(res, detail)
 		}
 		return
 	}
 	detail := fmt.Sprintf("镜像 %s 更新失败: %s（已自动回滚旧版本）", version, res.Error)
 	svcCtx.AddOperationLog("container", "服务自更新失败", detail)
 	if broadcast != nil {
-		broadcast(false, detail)
+		broadcast(res, detail)
 	}
 }
 

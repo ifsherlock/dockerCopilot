@@ -15,6 +15,7 @@ import (
 type UpdatableItem struct {
 	Name  string
 	Image string
+	State string
 }
 
 // UpdatesEvent 表示某个实例上检测到的可更新容器集合。
@@ -34,14 +35,23 @@ const (
 	KindSelfUpdate       AutomationKind = "self_update"
 )
 
+// AutomationItem 表示一个镜像或容器的处理结果。
+type AutomationItem struct {
+	Name  string
+	Image string
+	Size  int64
+	Err   string
+}
+
 // AutomationEvent 表示一次自动化任务的执行结果。
 type AutomationEvent struct {
-	Kind    AutomationKind
-	OK      int
-	Failed  int
-	Details []string
-	Err     string
-	At      time.Time
+	Kind        AutomationKind
+	OK          int
+	Failed      int
+	Items       []AutomationItem
+	SkippedSelf bool
+	Err         string
+	At          time.Time
 }
 
 // Notifier 由各 Bot 实现并注册。所有方法都应当是非阻塞或自带超时的，

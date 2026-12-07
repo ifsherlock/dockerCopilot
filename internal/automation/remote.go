@@ -49,6 +49,7 @@ func parseRemoteInstances(v interface{}) []remoteInstance {
 type remoteContainerInfo struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
+	Status      string `json:"status"`
 	UsingImage  string `json:"usingImage"`
 	CreateImage string `json:"createImage"`
 	HaveUpdate  bool   `json:"haveUpdate"`
@@ -113,7 +114,7 @@ func fetchRemoteUpdatable(ctx context.Context, inst remoteInstance) ([]botnotify
 		if strings.TrimSpace(image) == "" {
 			image = c.UsingImage
 		}
-		items = append(items, botnotify.UpdatableItem{Name: c.Name, Image: image})
+		items = append(items, botnotify.UpdatableItem{Name: c.Name, Image: image, State: c.Status})
 		keys = append(keys, instanceKey(inst.Name, c.Name+"@"+c.ID))
 	}
 	return items, keys, nil

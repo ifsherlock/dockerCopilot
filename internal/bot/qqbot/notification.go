@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/onlyLTY/dockerCopilot/internal/domain/botnotify"
+	"github.com/onlyLTY/dockerCopilot/internal/domain/inventory"
 	"github.com/onlyLTY/dockerCopilot/internal/svc"
 	"github.com/zeromicro/go-zero/core/logx"
 )
@@ -104,19 +105,40 @@ func renderAutomationNotification(evt botnotify.AutomationEvent, cfg Config) Mes
 		b.WriteString("任务失败: " + shortenText(evt.Err, 160))
 	} else {
 		b.WriteString(fmt.Sprintf("成功 %d，失败 %d", evt.OK, evt.Failed))
-		limit := len(evt.Details)
+		details := automationDetailLines(evt)
+		limit := len(details)
 		if limit > 8 {
 			limit = 8
 		}
 		for i := 0; i < limit; i++ {
-			b.WriteString("\n" + shortenText(evt.Details[i], 60))
+			b.WriteString("\n" + shortenText(details[i], 60))
 		}
-		if len(evt.Details) > limit {
-			b.WriteString(fmt.Sprintf("\n… 还有 %d 条", len(evt.Details)-limit))
+		if len(details) > limit {
+			b.WriteString(fmt.Sprintf("\n… 还有 %d 条", len(details)-limit))
 		}
 	}
 	// 自动化结果统一用纯文本，QQ 端最稳、可读性最好。
 	return Message{Text: strings.TrimSpace(b.String())}
+}
+
+func automationDetailLines(evt botnotify.AutomationEvent) []string {
+	details := make([]string, 0, len(evt.Items)+1)
+	for _, item := range evt.Items {
+		switch {
+		case evt.Kind == botnotify.KindSelfUpdate:
+			details = append(details, "已更新到镜像 "+item.Image)
+		case item.Err != "":
+			details = append(details, fmt.Sprintf("❌ %s: %s", item.Name, item.Err))
+		case evt.Kind == botnotify.KindUpdateContainers:
+			details = append(details, fmt.Sprintf("✅ %s → %s", item.Name, item.Image))
+		default:
+			details = append(details, fmt.Sprintf("✅ %s (%s)", item.Name, inventory.SizeFormat(item.Size)))
+		}
+	}
+	if evt.SkippedSelf {
+		details = append(details, "ℹ️ DockerCopilot 自身有更新，需手动更新程序")
+	}
+	return details
 }
 
 func renderUpdateNotificationText(instanceName string, items []NotifyUpdateItem, markdown bool) string {

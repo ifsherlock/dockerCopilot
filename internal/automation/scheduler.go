@@ -239,7 +239,7 @@ func localCandidates(active []inventory.Container) []updateCandidate {
 		}
 		out = append(out, updateCandidate{
 			Key:  instanceKey("local", c.Name+"@"+c.ImageID),
-			Item: botnotify.UpdatableItem{Name: c.Name, Image: image},
+			Item: botnotify.UpdatableItem{Name: c.Name, Image: image, State: c.State},
 		})
 	}
 	return out
@@ -398,25 +398,25 @@ func (s *Scheduler) RunCleanImages(ctx context.Context) error {
 		return err
 	}
 	ok, failed := 0, 0
-	details := []string{}
+	items := []botnotify.AutomationItem{}
 	for _, img := range snapshot.Inventory.Images {
 		if !img.CleanupCandidate {
 			continue
 		}
-		name := imageDisplayName(img)
+		item := botnotify.AutomationItem{Name: imageDisplayName(img), Size: img.Size}
 		if err := utiles.RemoveImage(s.svcCtx, img.ID, false); err != nil {
 			failed++
-			details = append(details, fmt.Sprintf("❌ %s: %s", name, err.Error()))
-			continue
+			item.Err = err.Error()
+		} else {
+			ok++
 		}
-		ok++
-		details = append(details, fmt.Sprintf("✅ %s (%s)", name, inventory.SizeFormat(img.Size)))
+		items = append(items, item)
 	}
 	s.svcCtx.AddOperationLog("automation", "自动清理镜像完成", fmt.Sprintf("成功 %d 失败 %d", ok, failed))
 	logx.Infof("自动清理镜像完成: 成功=%d 失败=%d", ok, failed)
 	if ok > 0 || failed > 0 {
 		botnotify.BroadcastAutomation(ctx, botnotify.AutomationEvent{
-			Kind: botnotify.KindCleanImages, OK: ok, Failed: failed, Details: details,
+			Kind: botnotify.KindCleanImages, OK: ok, Failed: failed, Items: items,
 		})
 	}
 	return nil
@@ -471,15 +471,15 @@ func (s *Scheduler) RunUpdateContainers(ctx context.Context) error {
 
 	s.svcCtx.AddOperationLog("automation", "自动更新容器开始", fmt.Sprintf("%d 个", len(targets)))
 	ok, failed := 0, 0
-	details := []string{}
+	items := []botnotify.AutomationItem{}
 	delOldContainer := os.Getenv("DelOldContainer") != "false"
 	for _, c := range targets {
 		select {
 		case <-ctx.Done():
 			failed++
-			details = append(details, fmt.Sprintf("❌ %s: 任务超时中止", c.Name))
+			items = append(items, botnotify.AutomationItem{Name: c.Name, Err: "任务超时中止"})
 			s.jobMu.Unlock()
-			s.finishAutoUpdate(ctx, ok, failed, details, skippedSelf)
+			s.finishAutoUpdate(ctx, ok, failed, items, skippedSelf)
 			return ctx.Err()
 		default:
 		}
@@ -493,27 +493,25 @@ func (s *Scheduler) RunUpdateContainers(ctx context.Context) error {
 			}()
 			return utiles.UpdateContainer(s.svcCtx, c.ID, c.Name, image, delOldContainer, taskID)
 		}()
+		item := botnotify.AutomationItem{Name: c.Name, Image: image}
 		if err != nil {
 			failed++
-			details = append(details, fmt.Sprintf("❌ %s: %s", c.Name, err.Error()))
-			continue
+			item.Err = err.Error()
+		} else {
+			ok++
 		}
-		ok++
-		details = append(details, fmt.Sprintf("✅ %s → %s", c.Name, image))
+		items = append(items, item)
 	}
 	s.jobMu.Unlock()
-	s.finishAutoUpdate(ctx, ok, failed, details, skippedSelf)
+	s.finishAutoUpdate(ctx, ok, failed, items, skippedSelf)
 	return nil
 }
 
-func (s *Scheduler) finishAutoUpdate(ctx context.Context, ok int, failed int, details []string, skippedSelf bool) {
-	if skippedSelf {
-		details = append(details, "ℹ️ DockerCopilot 自身有更新，需手动更新程序")
-	}
+func (s *Scheduler) finishAutoUpdate(ctx context.Context, ok int, failed int, items []botnotify.AutomationItem, skippedSelf bool) {
 	s.svcCtx.AddOperationLog("automation", "自动更新容器完成", fmt.Sprintf("成功 %d 失败 %d", ok, failed))
 	logx.Infof("自动更新容器完成: 成功=%d 失败=%d", ok, failed)
 	botnotify.BroadcastAutomation(ctx, botnotify.AutomationEvent{
-		Kind: botnotify.KindUpdateContainers, OK: ok, Failed: failed, Details: details,
+		Kind: botnotify.KindUpdateContainers, OK: ok, Failed: failed, Items: items, SkippedSelf: skippedSelf,
 	})
 	// 更新完成后按最新状态清理本机的通知记录：已消失的项被移除，
 	// 之后若这些容器再次出现新版本会重新提醒。

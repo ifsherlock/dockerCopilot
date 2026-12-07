@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onlyLTY/dockerCopilot/internal/automation"
 	qqbotruntime "github.com/onlyLTY/dockerCopilot/internal/bot/qqbot"
 	telegramruntime "github.com/onlyLTY/dockerCopilot/internal/bot/telegram"
-	"github.com/onlyLTY/dockerCopilot/internal/automation"
 	"github.com/onlyLTY/dockerCopilot/internal/config"
 	"github.com/onlyLTY/dockerCopilot/internal/domain/botnotify"
 	"github.com/onlyLTY/dockerCopilot/internal/domain/runtimeconfig"
@@ -170,9 +170,14 @@ export const customImageLogos = {
 	// 若本次启动来自镜像自更新接力，延迟上报结果（等待 Bot 完成注册）
 	go func() {
 		time.Sleep(10 * time.Second)
-		selfupdate.ReportResultOnBoot(ctx, func(ok bool, detail string) {
-			evt := botnotify.AutomationEvent{Kind: botnotify.KindSelfUpdate, Details: []string{detail}}
-			if ok {
+		selfupdate.ReportResultOnBoot(ctx, func(result selfupdate.Result, detail string) {
+			at, _ := time.ParseInLocation("2006-01-02 15:04:05", result.At, time.Local)
+			evt := botnotify.AutomationEvent{
+				Kind:  botnotify.KindSelfUpdate,
+				Items: []botnotify.AutomationItem{{Image: strings.TrimSpace(result.Image), Err: result.Error}},
+				At:    at,
+			}
+			if result.Status == "success" {
 				evt.OK = 1
 			} else {
 				evt.Failed = 1

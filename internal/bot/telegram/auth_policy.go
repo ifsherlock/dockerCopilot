@@ -74,7 +74,7 @@ func (p telegramAuthPolicy) authorize(chatID int64, kind telegramActionKind) err
 
 func telegramCommandActionKind(command string) telegramActionKind {
 	switch strings.ToLower(strings.TrimSpace(command)) {
-	case "/start", "/help", "/status", "/version":
+	case "/start", "/help", "/status", "/version", "/test_notify":
 		return telegramActionRead
 	default:
 		return telegramActionWrite

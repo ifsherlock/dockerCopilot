@@ -52,7 +52,7 @@ func TestTelegramAuthPolicyBlocksWritesWhenInteractiveDisabled(t *testing.T) {
 }
 
 func TestTelegramCommandActionKind(t *testing.T) {
-	for _, command := range []string{"/start", "/help", "/status", "/version"} {
+	for _, command := range []string{"/start", "/help", "/status", "/version", "/test_notify"} {
 		if got := telegramCommandActionKind(command); got != telegramActionRead {
 			t.Fatalf("telegramCommandActionKind(%q) = %s, want read", command, got)
 		}
