@@ -17,10 +17,19 @@ import (
 type telegramPanel struct {
 	richHTML     string
 	fallbackHTML string
+	// Set when the rich body already contains the controls shown in the fallback keyboard.
+	fallbackMarkup *telego.InlineKeyboardMarkup
 }
 
-func sendRichPanel(ctx context.Context, bot *telego.Bot, chatID int64, richHTML, fallbackHTML string, markup *telego.InlineKeyboardMarkup) (*telego.Message, error) {
-	result, err := sendRichTelegramMessage(ctx, bot, chatID, richHTML, fallbackHTML, markup)
+func (p telegramPanel) fallbackKeyboard(markup *telego.InlineKeyboardMarkup) *telego.InlineKeyboardMarkup {
+	if p.fallbackMarkup != nil {
+		return p.fallbackMarkup
+	}
+	return markup
+}
+
+func sendRichPanel(ctx context.Context, bot *telego.Bot, chatID int64, panel telegramPanel, markup *telego.InlineKeyboardMarkup) (*telego.Message, error) {
+	result, err := sendRichTelegramMessage(ctx, bot, chatID, panel.richHTML, panel.fallbackHTML, markup, panel.fallbackKeyboard(markup))
 	if err != nil {
 		return nil, err
 	}
@@ -31,18 +40,18 @@ func sendRichPanel(ctx context.Context, bot *telego.Bot, chatID int64, richHTML,
 	return &sent, nil
 }
 
-func editRichPanel(ctx context.Context, bot *telego.Bot, chatID int64, messageID int, richHTML, fallbackHTML string, markup *telego.InlineKeyboardMarkup) error {
+func editRichPanel(ctx context.Context, bot *telego.Bot, chatID int64, messageID int, panel telegramPanel, markup *telego.InlineKeyboardMarkup) error {
 	// An explicit empty keyboard also clears the previous page's callbacks.
 	if markup == nil {
 		markup = emptyPanelKeyboard()
 	}
 	_, err := requestTelegramRichAPI(ctx, bot, "editMessageText", richTelegramRequest{
-		ChatID: chatID, MessageID: messageID, RichMessage: richNotificationHTML{HTML: richHTML}, ReplyMarkup: markup,
+		ChatID: chatID, MessageID: messageID, RichMessage: richNotificationHTML{HTML: panel.richHTML}, ReplyMarkup: markup,
 	})
 	if !canFallbackRichPanel(err) && !isRichPanelTextMissing(err) {
 		return err
 	}
-	params := tu.EditMessageText(tu.ID(chatID), messageID, fallbackHTML).WithParseMode(telego.ModeHTML).WithReplyMarkup(markup)
+	params := tu.EditMessageText(tu.ID(chatID), messageID, panel.fallbackHTML).WithParseMode(telego.ModeHTML).WithReplyMarkup(panel.fallbackKeyboard(markup))
 	_, err = requestTelegramRichAPI(ctx, bot, "editMessageText", params)
 	return err
 }
@@ -101,7 +110,7 @@ func richPanelHeading(title string) string {
 func renderKeyValuePanel(title string, fields []richField, footer string) telegramPanel {
 	var rich, fallback strings.Builder
 	rich.WriteString(richPanelHeading(title))
-	rich.WriteString(richKeyValueTable(fields))
+	rich.WriteString(richTable(fields, "", nil, nil))
 	if footer != "" {
 		rich.WriteString("<footer>" + escapeHTML(footer) + "</footer>")
 	}
@@ -116,28 +125,38 @@ func renderKeyValuePanel(title string, fields []richField, footer string) telegr
 	return telegramPanel{richHTML: rich.String(), fallbackHTML: fallback.String()}
 }
 
+func renderListPanel(title, instanceName, total string, page, totalPages int, headers []string, rows [][]richCell) telegramPanel {
+	summary := []richField{
+		{label: "🖥 目标实例", value: richBoldCell(shorten(instanceName, 100))},
+		{label: "📋 列表概况", value: richBoldCell(fmt.Sprintf("%s · 第 %d/%d 页", total, page+1, totalPages))},
+	}
+	details := notificationDetails{headers: headers, rows: rows, visible: len(rows)}
+	content := renderNotification(title, summary, details, notificationNote{}, "")
+	return telegramPanel{richHTML: content.rich, fallbackHTML: content.fallback}
+}
+
 func (p telegramPanel) withPrefix(prefix string) telegramPanel {
 	if strings.TrimSpace(prefix) == "" {
 		return p
 	}
-	return telegramPanel{
-		richHTML:     "<blockquote>" + richPanelParagraphs(prefix) + "</blockquote>" + p.richHTML,
-		fallbackHTML: prefix + p.fallbackHTML,
-	}
+	p.richHTML = "<blockquote>" + richPanelParagraphs(prefix) + "</blockquote>" + p.richHTML
+	p.fallbackHTML = prefix + p.fallbackHTML
+	return p
 }
 
 func (r *Runtime) sendTelegramPanel(ctx context.Context, chatID int64, panel telegramPanel, markup *telego.InlineKeyboardMarkup) (*telego.Message, error) {
 	if panel.richHTML != "" && r.apiCaller != nil {
-		return sendRichPanel(r.richContext(ctx), r.bot, chatID, panel.richHTML, panel.fallbackHTML, markup)
+		return sendRichPanel(r.richContext(ctx), r.bot, chatID, panel, markup)
 	}
-	return r.sendTelegramMessageWithRetry(ctx, chatID, panel.fallbackHTML, markup)
+	return r.sendTelegramMessageWithRetry(ctx, chatID, panel.fallbackHTML, panel.fallbackKeyboard(markup))
 }
 
 func (r *Runtime) editTelegramPanel(ctx context.Context, chatID int64, messageID int, panel telegramPanel, markup *telego.InlineKeyboardMarkup) error {
 	var err error
 	if panel.richHTML != "" && r.apiCaller != nil {
-		err = editRichPanel(r.richContext(ctx), r.bot, chatID, messageID, panel.richHTML, panel.fallbackHTML, markup)
+		err = editRichPanel(r.richContext(ctx), r.bot, chatID, messageID, panel, markup)
 	} else {
+		markup = panel.fallbackKeyboard(markup)
 		if markup == nil {
 			markup = emptyPanelKeyboard()
 		}

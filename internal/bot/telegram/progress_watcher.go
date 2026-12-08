@@ -272,10 +272,10 @@ func renderBatchProgressPanel(title string, instanceName string, tasks []batchTa
 	}
 	var rich strings.Builder
 	rich.WriteString(richPanelHeading(fmt.Sprintf("%s %s", head, title)))
-	rich.WriteString(richKeyValueTable(summary))
 	if len(rows) > 0 {
-		rich.WriteString("<hr><p><b>📋 任务明细</b></p>")
-		rich.WriteString(richTable([]string{"📦 容器", "📌 状态"}, rows))
+		rich.WriteString(richTable(summary, "📋 任务明细", []string{"📦 容器", "📌 状态"}, rows))
+	} else {
+		rich.WriteString(richTable(summary, "", nil, nil))
 	}
 	return telegramPanel{
 		richHTML:     rich.String(),

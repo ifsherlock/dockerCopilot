@@ -59,7 +59,7 @@ func TestUpdatesNotificationFoldsOverflowAndEscapesValues(t *testing.T) {
 		"<h3>🆕 检测到可更新容器</h3>",
 		"<b>&lt;local&gt;</b>",
 		"🟢 运行中 <b>80</b> · ⚪ 已停止 <b>1</b>",
-		"<hr><p><b>📋 待更新容器明细</b></p>",
+		`<tr><th align="left" colspan="2">📋 待更新容器明细</th></tr>`,
 		"🟢 <b>&lt;web&amp;00&gt;</b>",
 		"⚪ <b>&lt;web&amp;01&gt;</b> · <i>已停止</i>",
 		"<code>nginx:latest</code>",
@@ -69,6 +69,10 @@ func TestUpdatesNotificationFoldsOverflowAndEscapesValues(t *testing.T) {
 		if !strings.Contains(content.rich, want) {
 			t.Errorf("rich layout is missing %q\ngot: %s", want, content.rich)
 		}
+	}
+	mainTable, _, _ := strings.Cut(content.rich, "<details>")
+	if strings.Count(mainTable, "<table") != 1 || !strings.Contains(mainTable, `<th align="left">📦 容器</th>`) {
+		t.Errorf("summary and visible details must share one table with left-aligned headers: %s", mainTable)
 	}
 	if strings.Contains(content.rich, "<web") || strings.Contains(content.fallback, "<web") {
 		t.Error("container name must be escaped in both layouts")
@@ -88,11 +92,11 @@ func TestAutomationNotificationCleanupSizeAndSelfUpdateError(t *testing.T) {
 	})
 	for _, want := range []string{
 		"⚠️ <b>部分失败</b>",
-		"<td>💾 释放空间</td><td><b>" + inventory.SizeFormat(5<<20) + "</b></td>",
+		`<td align="left">💾 释放空间</td><td align="left"><b>` + inventory.SizeFormat(5<<20) + "</b></td>",
 		"✅ <b>deleted</b>",
 		"❌ <b>retained</b>",
 		"⚠️ &lt;image is in use&gt;",
-		"<hr><p><b>📋 清理明细</b></p>",
+		`<tr><th align="left" colspan="2">📋 清理明细</th></tr>`,
 	} {
 		if !strings.Contains(cleanup.rich, want) {
 			t.Fatalf("cleanup notification missing %q: %s", want, cleanup.rich)
@@ -115,6 +119,7 @@ func assertValidTelegramRichHTML(t *testing.T, name, markup string) {
 		"h3": true, "p": true, "hr": true, "b": true, "i": true, "code": true, "pre": true,
 		"blockquote": true, "table": true, "tr": true, "th": true, "td": true,
 		"details": true, "summary": true, "footer": true,
+		"tg-button-row": true, "tg-button": true,
 	}
 	normalized := strings.NewReplacer(
 		"<table bordered striped>", `<table bordered="1" striped="1">`,
@@ -132,6 +137,15 @@ func assertValidTelegramRichHTML(t *testing.T, name, markup string) {
 		if start, ok := tok.(xml.StartElement); ok && start.Name.Local != "root" {
 			if !allowed[start.Name.Local] {
 				t.Fatalf("%s used unsupported rich HTML tag <%s>\nmarkup: %s", name, start.Name.Local, markup)
+			}
+			if start.Name.Local == "th" || start.Name.Local == "td" {
+				left := false
+				for _, attr := range start.Attr {
+					left = left || (attr.Name.Local == "align" && attr.Value == "left")
+				}
+				if !left {
+					t.Fatalf("%s contains a cell without left alignment: %s", name, markup)
+				}
 			}
 		}
 	}

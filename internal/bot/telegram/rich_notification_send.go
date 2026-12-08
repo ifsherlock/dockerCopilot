@@ -49,11 +49,11 @@ type richTelegramRequest struct {
 }
 
 func sendRichNotification(ctx context.Context, bot *telego.Bot, chatID int64, richHTML, fallbackHTML string, markup *telego.InlineKeyboardMarkup) error {
-	_, err := sendRichTelegramMessage(ctx, bot, chatID, richHTML, fallbackHTML, markup)
+	_, err := sendRichTelegramMessage(ctx, bot, chatID, richHTML, fallbackHTML, markup, markup)
 	return err
 }
 
-func sendRichTelegramMessage(ctx context.Context, bot *telego.Bot, chatID int64, richHTML, fallbackHTML string, markup *telego.InlineKeyboardMarkup) (json.RawMessage, error) {
+func sendRichTelegramMessage(ctx context.Context, bot *telego.Bot, chatID int64, richHTML, fallbackHTML string, markup, fallbackMarkup *telego.InlineKeyboardMarkup) (json.RawMessage, error) {
 	rich := richTelegramRequest{ChatID: chatID, RichMessage: richNotificationHTML{HTML: richHTML}, ReplyMarkup: markup}
 	result, richErr := requestTelegramRichAPI(ctx, bot, "sendRichMessage", rich)
 	var apiErr *ta.Error
@@ -66,8 +66,8 @@ func sendRichTelegramMessage(ctx context.Context, bot *telego.Bot, chatID int64,
 		Text:      fallbackHTML,
 		ParseMode: telego.ModeHTML,
 	}
-	if markup != nil {
-		fallback.ReplyMarkup = markup
+	if fallbackMarkup != nil {
+		fallback.ReplyMarkup = fallbackMarkup
 	}
 	result, fallbackErr := requestTelegramRichAPI(ctx, bot, "sendMessage", &fallback)
 	if fallbackErr != nil {

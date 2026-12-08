@@ -68,33 +68,36 @@ func richIconCodeCell(icon, text string) richCell {
 	return richCell{html: formatted, fallback: formatted}
 }
 
-func richTable(headers []string, rows [][]richCell) string {
+func richTable(summary []richField, sectionTitle string, headers []string, rows [][]richCell) string {
 	var b strings.Builder
 	b.WriteString("<table bordered striped>")
+	for _, field := range summary {
+		writeRichTableRow(&b, []richCell{richPlainCell(field.label), field.value})
+	}
+	if sectionTitle != "" && len(rows) > 0 {
+		// Span the shared columns so the section label does not affect their widths.
+		fmt.Fprintf(&b, `<tr><th align="left" colspan="%d">%s</th></tr>`, len(headers), escapeHTML(sectionTitle))
+	}
 	if len(headers) > 0 {
 		b.WriteString("<tr>")
 		for _, header := range headers {
-			b.WriteString("<th>" + escapeHTML(header) + "</th>")
+			b.WriteString(`<th align="left">` + escapeHTML(header) + "</th>")
 		}
 		b.WriteString("</tr>")
 	}
 	for _, row := range rows {
-		b.WriteString("<tr>")
-		for _, cell := range row {
-			b.WriteString("<td>" + cell.html + "</td>")
-		}
-		b.WriteString("</tr>")
+		writeRichTableRow(&b, row)
 	}
 	b.WriteString("</table>")
 	return b.String()
 }
 
-func richKeyValueTable(fields []richField) string {
-	rows := make([][]richCell, 0, len(fields))
-	for _, field := range fields {
-		rows = append(rows, []richCell{richPlainCell(field.label), field.value})
+func writeRichTableRow(b *strings.Builder, row []richCell) {
+	b.WriteString("<tr>")
+	for _, cell := range row {
+		b.WriteString(`<td align="left">` + cell.html + "</td>")
 	}
-	return richTable(nil, rows)
+	b.WriteString("</tr>")
 }
 
 func formatNotificationNote(note notificationNote, maxLen int) string {
@@ -115,10 +118,18 @@ func formatNotificationNote(note notificationNote, maxLen int) string {
 func renderNotification(title string, summary []richField, details notificationDetails, note notificationNote, footer string) notificationContent {
 	const maxRichRows = 80
 	var rich, fallback strings.Builder
-	rich.WriteString("<h3>" + escapeHTML(title) + "</h3>")
+	rich.WriteString(richPanelHeading(title))
 	fallback.WriteString("<b>" + escapeHTML(title) + "</b>")
+	end := min(len(details.rows), maxRichRows)
+	visible := min(end, details.visible)
+	if len(summary) > 0 || visible > 0 {
+		headers := details.headers
+		if visible == 0 {
+			headers = nil
+		}
+		rich.WriteString(richTable(summary, details.sectionTitle, headers, details.rows[:visible]))
+	}
 	if len(summary) > 0 {
-		rich.WriteString(richKeyValueTable(summary))
 		fallback.WriteString("\n")
 		for _, field := range summary {
 			fallback.WriteString("\n" + escapeHTML(field.label) + "：" + field.value.fallback)
@@ -129,22 +140,15 @@ func renderNotification(title string, summary []richField, details notificationD
 		fallback.WriteString("\n\n" + formatNotificationNote(note, 240))
 	}
 	if len(details.rows) > 0 {
-		if len(summary) > 0 || note.text != "" {
-			rich.WriteString("<hr>")
-		}
 		if details.sectionTitle != "" {
-			rich.WriteString("<p><b>" + escapeHTML(details.sectionTitle) + "</b></p>")
 			fallback.WriteString("\n\n<b>" + escapeHTML(details.sectionTitle) + "</b>")
 		} else {
 			fallback.WriteString("\n")
 		}
-		visible := min(len(details.rows), details.visible)
-		rich.WriteString(richTable(details.headers, details.rows[:visible]))
-		end := min(len(details.rows), maxRichRows)
 		unit := firstNonEmpty(details.moreUnit, "条明细")
 		if end > visible {
 			fmt.Fprintf(&rich, "<details><summary>📂 展开其余 %d %s</summary>", end-visible, unit)
-			rich.WriteString(richTable(details.headers, details.rows[visible:end]))
+			rich.WriteString(richTable(nil, "", details.headers, details.rows[visible:end]))
 			rich.WriteString("</details>")
 		}
 		if end < len(details.rows) {

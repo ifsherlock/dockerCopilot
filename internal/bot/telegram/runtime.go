@@ -466,7 +466,7 @@ func (r *Runtime) handleMessage(ctx context.Context, msg *telego.Message) {
 		r.sendImages(ctx, msg.Chat.ID)
 	case "/clean_images", "/cleanup":
 		logx.Infof("telegram command /clean_images chat=%d", msg.Chat.ID)
-		r.confirmCleanupImages(ctx, msg.Chat.ID, 0, false)
+		r.confirmCleanupImages(ctx, msg.Chat.ID, 0, false, "")
 	case "/backup":
 		logx.Infof("telegram command /backup chat=%d", msg.Chat.ID)
 		r.confirmBackup(ctx, msg.Chat.ID, 0)
@@ -617,7 +617,7 @@ func (r *Runtime) handleCallback(ctx context.Context, q *telego.CallbackQuery) {
 	case "backup_compose":
 		r.doComposeBackup(ctx, chatID)
 	case "backups_refresh":
-		r.sendBackups(ctx, chatID)
+		r.sendBackupsPage(ctx, chatID, messageID, 0)
 	case "backup_detail":
 		r.sendBackupDetail(ctx, chatID, messageID, arg)
 	case "confirm_delete_backup":
@@ -631,9 +631,11 @@ func (r *Runtime) handleCallback(ctx context.Context, q *telego.CallbackQuery) {
 	case "delete_backup":
 		r.deleteBackup(ctx, chatID, arg)
 	case "confirm_clean_images":
-		r.confirmCleanupImages(ctx, chatID, messageID, false)
+		r.confirmCleanupImages(ctx, chatID, messageID, false, arg)
 	case "confirm_clean_images_force":
-		r.confirmCleanupImages(ctx, chatID, messageID, true)
+		r.confirmCleanupImages(ctx, chatID, messageID, true, arg)
+	case "image_cleanup_menu":
+		r.showImageCleanupMenu(ctx, chatID, messageID, parsePage(arg))
 	case "do_clean_images":
 		r.doCleanUnusedImages(ctx, chatID, false)
 	case "do_clean_images_force":
@@ -673,7 +675,7 @@ func (r *Runtime) handleCallback(ctx context.Context, q *telego.CallbackQuery) {
 	case "back_images":
 		r.sendImagesPage(ctx, chatID, messageID, parsePage(arg))
 	case "images_refresh":
-		r.sendImages(ctx, chatID)
+		r.sendImagesPage(ctx, chatID, messageID, 0)
 	case "backups_page":
 		r.sendBackupsPage(ctx, chatID, messageID, parsePage(arg))
 	case "images_page":
@@ -932,46 +934,7 @@ func (r *Runtime) sendContainersPage(ctx context.Context, chatID int64, messageI
 		r.replyText(ctx, chatID, fmt.Sprintf("📦 实例 <b>%s</b> 当前没有容器", escapeHTML(inst.Name)))
 		return
 	}
-	text, markup := r.renderContainersPage(chatID, items, inst.Name, page)
-	r.showTelegramPanel(ctx, chatID, messageID, telegramPanel{fallbackHTML: text}, markup)
-}
-
-func (r *Runtime) renderContainersPage(chatID int64, items []containerView, instanceName string, page int) (string, *telego.InlineKeyboardMarkup) {
-	const pageSize = 8
-	page, totalPages, start, end := paginate(len(items), page, pageSize)
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("📦 <b>容器列表</b> · <b>%s</b>（第 %d/%d 页）\n", escapeHTML(instanceName), page+1, totalPages))
-	b.WriteString("点击一个容器，进入这个容器的操作菜单。\n\n")
-	rows := make([][]telego.InlineKeyboardButton, 0)
-	selectedID := r.selectedContainerID(chatID)
-	pageItems := items[start:end]
-	for i := 0; i < len(pageItems); i += 2 {
-		row := make([]telego.InlineKeyboardButton, 0, 2)
-		for j := i; j < i+2 && j < len(pageItems); j++ {
-			item := pageItems[j]
-			absoluteIdx := start + j
-			prefix := "⚪"
-			if strings.Contains(strings.ToLower(item.Status), "running") {
-				prefix = "🟢"
-			}
-			if item.ID == selectedID {
-				prefix = "✅"
-			}
-			label := prefix + " " + leftAlignPairLabel(trimButtonLabel(item.Name))
-			if item.UpdateBlocked {
-				label += " 🚫"
-			} else if item.HaveUpdate {
-				label += " 🆙"
-			}
-			row = append(row, tu.InlineKeyboardButton(label).WithCallbackData(fmt.Sprintf("containers_pick:%d:%d", page, absoluteIdx)))
-		}
-		rows = append(rows, row)
-	}
-	rows = append(rows, paginationRow("containers_page", page, totalPages)...)
-	rows = append(rows, tu.InlineKeyboardRow(
-		tu.InlineKeyboardButton("❌ 退出").WithCallbackData("containers_close:"),
-	))
-	return b.String(), tu.InlineKeyboard(rows...)
+	r.showTelegramPanel(ctx, chatID, messageID, renderContainersPage(items, inst.Name, r.selectedContainerID(chatID), page), nil)
 }
 
 func (r *Runtime) sendSelectedContainerDetail(ctx context.Context, chatID int64, messageID int, page int) {
@@ -1468,9 +1431,7 @@ func renderUpdatesSession(session updateSession, page int) (telegramPanel, *tele
 	}
 	var rich strings.Builder
 	rich.WriteString(richPanelHeading("🆙 可更新容器列表"))
-	rich.WriteString(richKeyValueTable(summary))
-	rich.WriteString("<hr><p><b>📋 本页容器明细</b></p>")
-	rich.WriteString(richTable([]string{"📦 容器", "🏷 当前镜像"}, tableRows))
+	rich.WriteString(richTable(summary, "📋 本页容器明细", []string{"📦 容器", "🏷 当前镜像"}, tableRows))
 	rich.WriteString("<footer>👇 点击下方按钮选择单个容器更新或一键全部更新</footer>")
 	panel := telegramPanel{
 		richHTML:     rich.String(),
@@ -1493,49 +1454,7 @@ func (r *Runtime) sendImagesPage(ctx context.Context, chatID int64, messageID in
 		r.replyText(ctx, chatID, fmt.Sprintf("🖼 实例 <b>%s</b> 当前没有镜像", escapeHTML(inst.Name)))
 		return
 	}
-	text, markup := r.renderImagesPage(items, inst.Name, page)
-	r.editOrReplyText(ctx, chatID, messageID, text, markup)
-}
-
-func (r *Runtime) renderImagesPage(items []imageView, instanceName string, page int) (string, *telego.InlineKeyboardMarkup) {
-	const pageSize = 8
-	page, totalPages, start, end := paginate(len(items), page, pageSize)
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("🖼 <b>镜像列表</b> · <b>%s</b>（第 %d/%d 页）\n\n", escapeHTML(instanceName), page+1, totalPages))
-	b.WriteString(fmt.Sprintf("总计: %d 个镜像\n\n", len(items)))
-	rows := make([][]telego.InlineKeyboardButton, 0)
-	for i, item := range items[start:end] {
-		absoluteIdx := start + i
-		fullName := item.Name
-		if item.Tag != "" && strings.ToLower(item.Tag) != "none" {
-			fullName += ":" + item.Tag
-		}
-		statusIcon := "✅"
-		switch item.UsageState {
-		case "running":
-			statusIcon = "✅"
-		case "stopped":
-			statusIcon = "⏸"
-		default:
-			statusIcon = "🗑"
-		}
-		buttonText := fmt.Sprintf("%s %s (%s)", statusIcon, trimButtonLabel(fullName), item.Size)
-		rows = append(rows, tu.InlineKeyboardRow(
-			tu.InlineKeyboardButton(buttonText).WithCallbackData(fmt.Sprintf("image:%d:%d", page, absoluteIdx)),
-		))
-	}
-	rows = append(rows, tu.InlineKeyboardRow(
-		tu.InlineKeyboardButton("🧹 清理无用镜像").WithCallbackData("confirm_clean_images:"),
-		tu.InlineKeyboardButton("⚠️ 强制删除无用").WithCallbackData("confirm_clean_images_force:"),
-	))
-	rows = append(rows, tu.InlineKeyboardRow(
-		tu.InlineKeyboardButton("🔄 刷新").WithCallbackData("images_refresh:"),
-	))
-	rows = append(rows, paginationRow("images_page", page, totalPages)...)
-	rows = append(rows, tu.InlineKeyboardRow(
-		tu.InlineKeyboardButton("❌ 取消").WithCallbackData("cancel:"),
-	))
-	return b.String(), tu.InlineKeyboard(rows...)
+	r.showTelegramPanel(ctx, chatID, messageID, renderImagesPage(items, inst.Name, page), nil)
 }
 
 func (r *Runtime) sendBackups(ctx context.Context, chatID int64) {
@@ -1548,25 +1467,15 @@ func (r *Runtime) sendBackupsPage(ctx context.Context, chatID int64, messageID i
 		r.replyText(ctx, chatID, "❌ 获取备份列表失败: "+err.Error())
 		return
 	}
-	text, markup := r.renderBackupsPage(items, inst.Name, page)
-	if messageID > 0 {
-		r.editOrReplyText(ctx, chatID, messageID, text, markup)
-		return
-	}
-	_, _ = r.bot.SendMessage(ctx, tu.Message(tu.ID(chatID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(markup))
+	panel, markup := renderBackupsPage(items, inst.Name, page)
+	r.showTelegramPanel(ctx, chatID, messageID, panel, markup)
 }
 
-func (r *Runtime) renderBackupsPage(items []string, instanceName string, page int) (string, *telego.InlineKeyboardMarkup) {
+func renderBackupsPage(items []string, instanceName string, page int) (telegramPanel, *telego.InlineKeyboardMarkup) {
 	if len(items) == 0 {
-		text := strings.Join([]string{
-			"📭 <b>没有备份文件</b>",
-			"",
-			fmt.Sprintf("🖥 实例: <b>%s</b>", escapeHTML(instanceName)),
-			"",
-			"暂无任何备份文件",
-			"",
-			"💡 使用 /backup 创建新备份",
-		}, "\n")
+		panel := renderKeyValuePanel("📭 没有备份文件", []richField{
+			{label: "🖥 目标实例", value: richBoldCell(instanceName)},
+		}, "")
 		markup := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton("🔄 刷新").WithCallbackData("backups_refresh:"),
@@ -1574,28 +1483,16 @@ func (r *Runtime) renderBackupsPage(items []string, instanceName string, page in
 			),
 			tu.InlineKeyboardRow(tu.InlineKeyboardButton("❌ 取消").WithCallbackData("cancel:")),
 		)
-		return text, markup
+		return panel, markup
 	}
 	const pageSize = 8
 	page, totalPages, start, end := paginate(len(items), page, pageSize)
-	var b strings.Builder
-	b.WriteString("📋 <b>备份文件列表</b>\n\n")
-	b.WriteString(fmt.Sprintf("🖥 实例: <b>%s</b>\n\n", escapeHTML(instanceName)))
-	b.WriteString(fmt.Sprintf("总计: <b>%d</b> 个备份文件\n", len(items)))
-	b.WriteString(fmt.Sprintf("第 %d/%d 页\n\n", page+1, totalPages))
 	rows := make([][]telego.InlineKeyboardButton, 0)
+	details := make([][]richCell, 0, end-start)
 	for idx, name := range items[start:end] {
-		fileDisplay := name
-		if len([]rune(fileDisplay)) > 35 {
-			fileDisplay = string([]rune(fileDisplay)[:32]) + "..."
-		}
-		b.WriteString(fmt.Sprintf("%d. 📁 <code>%s</code>\n", start+idx+1, escapeHTML(fileDisplay)))
-		buttonText := name
-		if len([]rune(buttonText)) > 30 {
-			buttonText = string([]rune(buttonText)[:27]) + "..."
-		}
+		details = append(details, []richCell{richPlainCell(strconv.Itoa(start + idx + 1)), richIconCodeCell("📁", shorten(name, 100))})
 		rows = append(rows, tu.InlineKeyboardRow(
-			tu.InlineKeyboardButton("📁 "+buttonText).WithCallbackData("backup_detail:"+name),
+			tu.InlineKeyboardButton("📁 "+shorten(name, 30)).WithCallbackData("backup_detail:"+name),
 		))
 	}
 	rows = append(rows, paginationRow("backups_page", page, totalPages)...)
@@ -1606,7 +1503,9 @@ func (r *Runtime) renderBackupsPage(items []string, instanceName string, page in
 	rows = append(rows, tu.InlineKeyboardRow(
 		tu.InlineKeyboardButton("❌ 取消").WithCallbackData("cancel:"),
 	))
-	return b.String(), tu.InlineKeyboard(rows...)
+	panel := renderListPanel("📋 备份文件列表", instanceName, fmt.Sprintf("%d 个备份文件", len(items)), page, totalPages,
+		[]string{"序号", "📁 文件名"}, details)
+	return panel, tu.InlineKeyboard(rows...)
 }
 
 func (r *Runtime) sendStatus(ctx context.Context, chatID int64, messageID int) {
@@ -1657,7 +1556,7 @@ func (r *Runtime) sendVersion(ctx context.Context, chatID int64) {
 	r.showTelegramPanel(ctx, chatID, 0, panel, nil)
 }
 
-func (r *Runtime) confirmCleanupImages(ctx context.Context, chatID int64, messageID int, force bool) {
+func (r *Runtime) confirmCleanupImages(ctx context.Context, chatID int64, messageID int, force bool, listPage string) {
 	images, inst, err := r.listCurrentImages(ctx, chatID)
 	if err != nil {
 		r.replyText(ctx, chatID, "❌ 获取镜像列表失败: "+err.Error())
@@ -1711,15 +1610,19 @@ func (r *Runtime) confirmCleanupImages(ctx context.Context, chatID int64, messag
 	}
 	b.WriteString(fmt.Sprintf("⚠️ 即将执行：<b>%s</b>\n\n", modeLabel))
 	b.WriteString("请确认是否继续：")
+	cancelCallback := "cancel:"
+	if listPage != "" {
+		cancelCallback = fmt.Sprintf("image_cleanup_menu:%d", parsePage(listPage))
+	}
 	markup := tu.InlineKeyboard(
 		tu.InlineKeyboardRow(
 			tu.InlineKeyboardButton(confirmButton).WithCallbackData(doCallback),
 		),
 		tu.InlineKeyboardRow(
-			tu.InlineKeyboardButton("❌ 取消").WithCallbackData("cancel:"),
+			tu.InlineKeyboardButton("❌ 取消").WithCallbackData(cancelCallback),
 		),
 	)
-	r.editOrReplyText(ctx, chatID, messageID, b.String(), markup)
+	r.showTelegramPanel(ctx, chatID, messageID, textTelegramPanel(b.String()), markup)
 }
 
 func (r *Runtime) doCleanUnusedImages(ctx context.Context, chatID int64, force bool) {
@@ -2062,15 +1965,13 @@ func (r *Runtime) sendImageDetail(ctx context.Context, chatID int64, messageID i
 	default:
 		status = "未使用 🗑"
 	}
-	text := strings.Join([]string{
-		"🖼 <b>镜像详情</b>",
-		"",
-		fmt.Sprintf("📦 镜像: <code>%s</code>", escapeHTML(fullName)),
-		fmt.Sprintf("🆔 ID: <code>%s</code>", escapeHTML(target.ID)),
-		fmt.Sprintf("💾 大小: %s", escapeHTML(target.Size)),
-		fmt.Sprintf("📅 创建时间: %s", escapeHTML(target.CreateTime)),
-		fmt.Sprintf("🔖 状态: %s", status),
-	}, "\n")
+	panel := renderKeyValuePanel("🖼 镜像详情", []richField{
+		{label: "📦 镜像", value: richCodeCell(fullName)},
+		{label: "🔖 状态", value: richPlainCell(status)},
+		{label: "💾 大小", value: richPlainCell(target.Size)},
+		{label: "📅 创建时间", value: richPlainCell(target.CreateTime)},
+		{label: "🆔 ID", value: richCodeCell(target.ID)},
+	}, "")
 	deleteText := "🗑 删除镜像"
 	if target.InUsed {
 		deleteText = "⚠️ 强制删除(使用中)"
@@ -2084,7 +1985,7 @@ func (r *Runtime) sendImageDetail(ctx context.Context, chatID int64, messageID i
 			tu.InlineKeyboardButton("❌ 取消").WithCallbackData("cancel:"),
 		),
 	)
-	r.editOrReplyText(ctx, chatID, messageID, text, markup)
+	r.showTelegramPanel(ctx, chatID, messageID, panel, markup)
 }
 
 func (r *Runtime) confirmDeleteImage(ctx context.Context, chatID int64, messageID int, arg string) {

@@ -30,7 +30,7 @@ func TestRichUpdatesSessionPageKeepsCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	panel, second := renderUpdatesSession(session, next.Index)
-	for _, fragment := range []string{"<table bordered striped>", "<h3>🆙 可更新容器列表</h3>", "<hr><p><b>📋 本页容器明细</b></p>", "NAS&lt;&amp;", "last&lt;&amp;", "<code>last:latest</code>", "第 2/2 页"} {
+	for _, fragment := range []string{"<table bordered striped>", "<h3>🆙 可更新容器列表</h3>", `<th align="left" colspan="2">📋 本页容器明细</th>`, "NAS&lt;&amp;", "last&lt;&amp;", "<code>last:latest</code>", "第 2/2 页"} {
 		if !strings.Contains(panel.richHTML, fragment) {
 			t.Errorf("rich page missing %q: %s", fragment, panel.richHTML)
 		}
@@ -48,17 +48,102 @@ func TestRichUpdatesSessionPageKeepsCallbacks(t *testing.T) {
 	}
 }
 
+func TestRichListPanelsKeepPaginationAndActions(t *testing.T) {
+	images := make([]imageView, 9)
+	images[0] = imageView{Name: "first-image"}
+	images[8] = imageView{Name: "registry.test/team/demo<&", Tag: "v2", Size: "193 MB", UsageState: "running"}
+	containers := make([]containerView, 9)
+	containers[0] = containerView{Name: "first-container"}
+	containers[8] = containerView{Name: "app<&", ID: "selected", Status: "Up 20 minutes", UsingImage: "demo:v2", HaveUpdate: true}
+	backups := make([]string, 9)
+	backups[0] = "first-backup.json"
+	backups[8] = "backup<&.json"
+
+	imagePanel := renderImagesPage(images, "NAS<&", 1)
+	containerPanel := renderContainersPage(containers, "NAS<&", "selected", 1)
+	for _, tc := range []struct {
+		title     string
+		detail    string
+		panel     telegramPanel
+		callbacks []string
+	}{
+		{"镜像", "registry.test/team/demo&lt;&amp;:v2", imagePanel,
+			[]string{"images_page:0", "image:1:8", "images_page:1", "image_cleanup_menu:1", "cancel:"}},
+		{"容器", "app&lt;&amp;", containerPanel,
+			[]string{"containers_page:0", "containers_pick:1:8", "containers_page:1", "containers_close:"}},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			assertValidTelegramRichHTML(t, tc.title, tc.panel.richHTML)
+			for _, want := range []string{tc.title, "NAS&lt;&amp;", "第 2/2 页"} {
+				if !strings.Contains(tc.panel.richHTML, want) || !strings.Contains(tc.panel.fallbackHTML, want) {
+					t.Errorf("missing page information %q", want)
+				}
+			}
+			if strings.Count(tc.panel.richHTML, tc.detail) != 1 ||
+				strings.Contains(tc.panel.richHTML, "first-") || strings.Contains(tc.panel.richHTML, "<table") {
+				t.Fatalf("items should appear only once, as buttons on this page: %s", tc.panel.richHTML)
+			}
+			got := collectCallbackData(tc.panel.fallbackMarkup)
+			for _, want := range tc.callbacks {
+				if !containsString(got, want) || !strings.Contains(tc.panel.richHTML, `data="`+want+`"`) {
+					t.Errorf("page is missing callback %q: %v", want, got)
+				}
+			}
+		})
+	}
+	backupPanel, backupMarkup := renderBackupsPage(backups, "NAS<&", 1)
+	assertValidTelegramRichHTML(t, "backups", backupPanel.richHTML)
+	if !strings.Contains(backupPanel.richHTML, "backup&lt;&amp;.json") ||
+		!containsString(collectCallbackData(backupMarkup), "backup_detail:backup<&.json") {
+		t.Fatal("backup list is missing the second page item")
+	}
+}
+
+func TestSelectableListUsesKeyboardOnlyOnFallback(t *testing.T) {
+	const sent = `{"ok":true,"result":{"message_id":27}}`
+	const edited = `{"ok":true,"result":true}`
+	const unsupported = `{"ok":false,"error_code":404,"description":"Not Found: method not found"}`
+	const missingText = `{"ok":false,"error_code":400,"description":"Bad Request: text is required"}`
+	r := newPanelTestRuntime(t, []expectedPanelRequest{
+		{method: "sendRichMessage", rich: true, status: 200, response: sent, noKeyboard: true},
+		{method: "editMessageText", messageID: 27, rich: true, status: 200, response: edited, callback: "back_images:0"},
+		{method: "editMessageText", messageID: 27, rich: true, status: 200, response: edited, noKeyboard: true},
+		{method: "sendRichMessage", rich: true, status: 404, response: unsupported, noKeyboard: true},
+		{method: "sendMessage", status: 200, response: sent, callback: "image:0:0"},
+		{method: "editMessageText", messageID: 27, rich: true, status: 400, response: missingText, noKeyboard: true},
+		{method: "editMessageText", messageID: 27, status: 200, response: edited, callback: "image:0:0"},
+	})
+	ctx := context.Background()
+	list := renderImagesPage([]imageView{{Name: "demo-image"}}, "NAS", 0)
+	detail := renderKeyValuePanel("镜像详情", []richField{{label: "镜像", value: richCodeCell("demo-image")}}, "")
+	back := &telego.InlineKeyboardMarkup{
+		InlineKeyboard: [][]telego.InlineKeyboardButton{{{Text: "返回", CallbackData: "back_images:0"}}},
+	}
+	for _, id := range []int{
+		r.showTelegramPanel(ctx, 12, 0, list, nil),
+		r.showTelegramPanel(ctx, 12, 27, detail, back),
+		r.showTelegramPanel(ctx, 12, 27, list, nil),
+		r.showTelegramPanel(ctx, 12, 0, list, nil),
+		r.showTelegramPanel(ctx, 12, 27, list, nil),
+	} {
+		if id != 27 {
+			t.Fatalf("panel ID = %d, want 27", id)
+		}
+	}
+}
+
 type panelTestRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f panelTestRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 type expectedPanelRequest struct {
-	method    string
-	messageID int
-	rich      bool
-	status    int
-	response  string
-	callback  string
+	method     string
+	messageID  int
+	rich       bool
+	status     int
+	response   string
+	callback   string
+	noKeyboard bool
 }
 
 func newPanelTestRuntime(t *testing.T, expected []expectedPanelRequest) *Runtime {
@@ -90,6 +175,9 @@ func newPanelTestRuntime(t *testing.T, expected []expectedPanelRequest) *Runtime
 		}
 		if want.callback != "" && !containsString(collectCallbackData(request.Markup), want.callback) {
 			t.Errorf("call %d missing callback %q", index, want.callback)
+		}
+		if want.noKeyboard && request.Markup != nil && len(request.Markup.InlineKeyboard) != 0 {
+			t.Errorf("call %d unexpectedly duplicated rich controls with an inline keyboard", index)
 		}
 		if method == "editMessageReplyMarkup" && (request.Markup == nil || request.Markup.InlineKeyboard == nil || len(request.Markup.InlineKeyboard) > 0) {
 			t.Errorf("call %d must explicitly clear the replaced panel's keyboard", index)
